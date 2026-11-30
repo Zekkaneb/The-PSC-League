@@ -496,6 +496,23 @@ select.stsel:disabled{cursor:not-allowed}
 .pair-table th,.pair-table td{padding:12px 16px}
 .pair-table td .s{font-size:12px;color:var(--faint)}
 
+/* round history crosstable */
+.hist-table{min-width:860px}
+.hist-table th,.hist-table td{padding:10px 14px}
+.hist-table .place{width:56px;min-width:56px;color:var(--faint);font-variant-numeric:tabular-nums;white-space:nowrap}
+.hist-table .who{white-space:nowrap}
+.hist-table .who a,.hist-table .who span{font-weight:600}
+.hist-table .idc{color:var(--muted);font-variant-numeric:tabular-nums}
+.cr{display:inline-flex;align-items:center;gap:6px;font-size:12.5px;font-variant-numeric:tabular-nums}
+.cr b{font-weight:700}
+.cr .opp{color:var(--faint);font-weight:400}
+.cr.w b{color:var(--in)}
+.cr.d b{color:var(--unsure)}
+.cr.l b{color:var(--out)}
+.cr.none{color:var(--faint);font-weight:400}
+.cdot{width:7px;height:7px;border-radius:50%;border:1.5px solid var(--faint);display:inline-block}
+.cdot.b{background:var(--text);border-color:var(--text)}
+
 
 /* 12. Player + team profiles
    -------------------------------------------------------------------------- */
@@ -699,6 +716,7 @@ select.stsel:disabled{cursor:not-allowed}
 <div class="navgroup"><div class="navlabel">Standings</div>
 <div class="tabs" role="group" aria-label="Standings">
 <button class="tab on" data-tab="players" type="button">Players</button>
+<button class="tab" data-tab="history" type="button">Rounds</button>
 <button class="tab" data-tab="standings" type="button">Teams</button>
 <button class="tab" data-tab="playoffs" type="button">Playoffs</button>
 <button class="tab" data-tab="chessboard" type="button">Chess.com</button>
@@ -738,6 +756,11 @@ select.stsel:disabled{cursor:not-allowed}
 </tr></thead><tbody id="pBody"></tbody></table></div>
 <p class="note" id="liveRatingNote">Ratings refresh automatically while this page is open. Click a player to open their full profile.</p>
 </section>
+<section class="hidden" id="history">
+<div class="section-heading"><h2 id="histTitle">Round history</h2><span class="section-count"><span id="histCount">&mdash;</span> players</span></div>
+<p class="note">Every completed round, one row per player: the result, the colour played and the opponent&rsquo;s number.</p>
+<div id="histOut"></div>
+</section>
 <section class="hidden" id="standings">
 <div class="section-heading"><h2 id="sTitle">Team standings</h2><span class="section-count">Top 6 advance to the playoffs</span></div>
 <div class="legend">
@@ -748,7 +771,7 @@ select.stsel:disabled{cursor:not-allowed}
 <div class="scroll"><table class="standings-table"><thead><tr>
 <th>Rank</th><th>Team</th><th class="n">T-4 points</th><th class="n">Team points</th><th class="n">Avg rating</th><th class="n">Players</th>
 </tr></thead><tbody id="sBody"></tbody></table></div>
-<p class="note">T-4 points are a team&rsquo;s 4 highest-scoring &ldquo;In Team&rdquo; players.</p>
+<p class="note">T-4 points are a team&rsquo;s 4 highest-scoring players, whatever their roster status.</p>
 </section>
 <section class="hidden" id="playoffs">
 <div class="section-heading"><h2>Playoff bracket</h2><div class="hd-actions"><span class="predict-tag">Predicted &middot; picks are yours</span><button class="sm" id="resetPicks" type="button">Reset my picks</button></div></div>
@@ -877,7 +900,7 @@ var DEFAULT=[
   {n:"Johnfer Quispe",r:1128,pt:0,s:"In Team"},{n:"Faadi Garcia",r:1587,pt:0,s:"Out Team"}]},
  {n:"Bodine",p:[]},{n:"New Foundations",p:[]},{n:"Swenson",p:[]},{n:"BoysLatin",p:[]},{n:"Franklin Learning Center",p:[]}
 ];
-var STATUS=["In Team","Substitute","Out Team","Unsure"],TABS=["players","standings","playoffs","pairings","matchups","manage", "chessboard"];
+var STATUS=["In Team","Substitute","Out Team","Unsure"],TABS=["players","history","standings","playoffs","pairings","matchups","manage", "chessboard"];
 var STYLES=["Positional","Defense","Tactical","Attacking","All-rounder"],TIMES=["Fast","Efficient","Slow"];
 var STYLE_INFO={
  Positional:"Plays for structure, space and long-term plans, slowly squeezing the opponent.",
@@ -1012,9 +1035,13 @@ function parts(p){
 function eloScore(diff){return 1/(1+Math.pow(10,-diff/ELO_SCALE))}
 function stats(t){
   var ps=t.p.filter(function(x){return x.s==="In Team"});
-  var pts=ps.map(function(x){return num(x.pt)}).sort(function(a,b){return b-a});
   var rs=ps.map(function(x){return officialRating(x)}).filter(function(x){return x>0});
-  return {name:t.n,label:teamName(t),t4:sum(pts.slice(0,4)),total:sum(pts),count:ps.length,avg:rs.length?sum(rs)/rs.length:0};
+  /* Points are counted for every player on the roster, whatever their status: a status is an
+     administrative label and must not move a team up or down the table. T-4 is then the four
+     highest of those scores. */
+  var all=t.p.map(function(x){return num(x.pt)});
+  var top=all.slice().sort(function(a,b){return b-a});
+  return {name:t.n,label:teamName(t),t4:sum(top.slice(0,4)),total:sum(all),count:ps.length,avg:rs.length?sum(rs)/rs.length:0};
 }
 function ranked(){
   return teams.map(stats).sort(function(a,b){return b.t4-a.t4||a.name.localeCompare(b.name)})
@@ -1234,6 +1261,10 @@ function renderManage(){
   }).join("");
 }
 function normalizePlayerName(v){return String(v||"").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g,"").replace(/[^a-z0-9]+/g," ").trim().replace(/\s+/g," ")}
+/* "BARBER, MASON" and "Mason Barber" are the same person. Player identity is compared on the
+   words without their order, so a report that prints the surname first still matches the
+   stored record instead of adding a second one beside it. */
+function playerNameKey(v){return normalizePlayerName(v).split(" ").filter(Boolean).sort().join(" ")}
 function normalizeSchoolName(v){return normalizePlayerName(v).replace(/\bhs\b/g,"high school").replace(/\bcharter\b/g,"").replace(/\bof philadelphia\b/g,"").replace(/\s+/g," ").trim()}
 function schoolTeamFor(school,create){
   var raw=String(school||"").trim();if(!raw)return null;
@@ -1372,8 +1403,8 @@ function importCheckChesser(data){
     if(!name||!/^\d{5,9}$/.test(id)){summary.attention++;return}
     var player=byId[id]||null;
     if(!player){
-      var nm=normalizePlayerName(name),sameName=[];
-      teams.forEach(function(t){t.p.forEach(function(p){if(normalizePlayerName(p.n)===nm)sameName.push({t:t,p:p})})});
+      var nm=playerNameKey(name),sameName=[];
+      teams.forEach(function(t){t.p.forEach(function(p){if(playerNameKey(p.n)===nm)sameName.push({t:t,p:p})})});
       var target=school?schoolTeamFor(school,false):null;
       var local=target?sameName.filter(function(v){return v.t===target}):[];
       if(local.length===1&&!local[0].p.uscfId)player=local[0].p;
@@ -1409,8 +1440,8 @@ function importCheckChesser(data){
     var before=teams.length,target=schoolTeamFor(r.school,allowCreate);
     if(teams.length>before)summary.created++;
     if(!target){summary.attention++;return}
-    var nm=normalizePlayerName(r.name);
-    if(target.p.some(function(q){return normalizePlayerName(q.n)===nm||(q.uscfId&&String(q.uscfId)===r.id)})){summary.duplicates++;return}
+    var nm=playerNameKey(r.name);
+    if(target.p.some(function(q){return playerNameKey(q.n)===nm||(q.uscfId&&String(q.uscfId)===r.id)})){summary.duplicates++;return}
     var fresh={n:r.name,r:Number.isFinite(official)&&official>0?official:0,pt:0,uscfId:r.id,ratingSource:"CheckChesser",school:r.school};
     if(Number.isFinite(live)&&live>0)fresh.liveRating=live;
     if(Number.isFinite(delta))fresh.deltaLiveRating=delta;
@@ -1686,12 +1717,12 @@ function titleCaseName(v){
    ID can come from an earlier lookup that attached the wrong one. The caller is told how
    the player was found, so a disagreement can be reported instead of silently rewriting it. */
 function findStandingsPlayer(r,target){
-  var nm=normalizePlayerName(r.name),byId=[],byName=[];
+  var nm=playerNameKey(r.name),byId=[],byName=[];
   teams.forEach(function(t){t.p.forEach(function(p){
     if(r.id&&p.uscfId&&String(p.uscfId)===r.id)byId.push({t:t,p:p});
-    if(nm&&normalizePlayerName(p.n)===nm)byName.push({t:t,p:p});
+    if(nm&&playerNameKey(p.n)===nm)byName.push({t:t,p:p});
   })});
-  var sameName=byId.filter(function(h){return normalizePlayerName(h.p.n)===nm})[0];
+  var sameName=byId.filter(function(h){return playerNameKey(h.p.n)===nm})[0];
   if(sameName)return {t:sameName.t,p:sameName.p,by:"id"};
   var onTeam=byName.filter(function(h){return target&&h.t===target});
   if(onTeam.length===1)return {t:onTeam[0].t,p:onTeam[0].p,by:"name"};
@@ -1941,6 +1972,60 @@ function mHtml(m){
   var status=m.picked?'<div class="note">Advancing team selected: <b>'+esc(teamLabel(m.w.name))+'</b>. This is a confirmed pick, not a prediction. Click the other team if you need to change it; the next round updates automatically.</div>':'<div class="note">Choose the team that should advance. A prediction never advances a team on its own — this selection unlocks the next round, and you can change it later.</div>';
   return '<div class="m">'+side(m,m.a,m.adv)+side(m,m.b,m.advB)+outcomes+(tag?'<div class="tag">'+tag+'</div>':'')+status+'<button type="button" class="sm" data-openm="'+encodeURIComponent(m.a.name)+'|'+encodeURIComponent(m.b.name)+'">Board predictions</button></div>';
 }
+/* ---------- round history (crosstable) ----------
+   One row per player and one column per completed round, laid out the way a printed
+   crosstable reads: result, colour, opponent number, then the total. Place is only printed
+   where it changes, so a run of tied players shares one number. */
+function renderHistory(){
+  var out=$("histOut");if(!out)return;
+  var maxRound=replayRounds();
+  var title=$("histTitle");
+  if(title)title.textContent=maxRound?"Round history \u00b7 after Round "+maxRound:"Round history";
+  var list=[],no=new Map();
+  teams.forEach(function(t){t.p.forEach(function(p){
+    if(!(p.rr||[]).length)return;
+    list.push({p:p,t:t,pts:num(p.pt),r:officialRating(p)});
+  })});
+  list.sort(function(a,b){return b.pts-a.pts||b.r-a.r||a.p.n.localeCompare(b.p.n)});
+  list.forEach(function(x,i){
+    x.no=i+1;
+    x.place=(i===0||list[i-1].pts!==x.pts)?i+1:null;
+    no.set("nm:"+normName(x.p.n),x.no);
+    if(x.p.uscfId)no.set("id:"+x.p.uscfId,x.no);
+  });
+  var count=$("histCount");if(count)count.textContent=list.length;
+  if(!maxRound||!list.length){
+    out.innerHTML='<div class="empty">No completed rounds yet. Import a standings report to start the history.</div>';
+    return;
+  }
+  var head='<th class="place">Place</th><th class="place">#</th><th>Player</th><th>ID</th><th class="n">Rating</th><th>Team</th><th class="n">Grade</th>';
+  for(var hr=1;hr<=maxRound;hr++)head+='<th class="n">Rd '+hr+'</th>';
+  head+='<th class="n">Total</th>';
+  var CODE={W:"Win",L:"Loss",D:"Draw",H:"Half-point bye",B:"Full-point bye",X:"Forfeit win",F:"Forfeit loss",Z:"Zero-point bye",U:"No game"};
+  var rows=list.map(function(x){
+    var p=x.p,cells="";
+    for(var r=1;r<=maxRound;r++){
+      var g=roundEntry(p,r);
+      var res=g?String(g.res||"U").toUpperCase():"U";
+      if(!g||res==="U"){cells+='<td class="n"><span class="cr none">&mdash;</span></td>';continue}
+      var known=res==="W"||res==="D"||res==="L";
+      var col=g.c==="W"?"w":g.c==="B"?"b":"";
+      var opp=null;
+      if(g.oppId)opp=no.get("id:"+g.oppId);
+      if(opp==null&&g.opp)opp=no.get("nm:"+normName(g.opp));
+      cells+='<td class="n"><span class="cr '+(known?res.toLowerCase():"none")+'"><b title="'+(CODE[res]||esc(res))+'"'+'>'+esc(res)+'</b>'+
+        (col?'<i class="cdot '+col+'"></i>':'')+(opp?'<span class="opp">'+opp+'</span>':'')+'</span></td>';
+    }
+    return '<tr><td class="place">'+(x.place==null?"":x.place)+'</td><td class="place">'+x.no+'</td>'+
+      '<td class="who">'+pLink(p)+'</td>'+
+      '<td class="idc">'+(p.uscfId?esc(p.uscfId):"&mdash;")+'</td>'+
+      '<td class="n">'+(x.r?x.r:"Unr.")+'</td>'+
+      '<td>'+esc(x.t.n)+'</td>'+
+      '<td class="n">'+esc(gradeText(p)||"\u2014")+'</td>'+cells+
+      '<td class="n"><b>'+f1(x.pts)+'</b></td></tr>';
+  }).join("");
+  out.innerHTML='<div class="scroll"><table class="hist-table"><thead><tr>'+head+'</tr></thead><tbody>'+rows+'</tbody></table></div>';
+}
 function renderStandings(){
   var r=ranked();
   $("sTitle").textContent=round>0?"Team standings after Round "+round:"Team standings";
@@ -2047,7 +2132,7 @@ var MODEL_NOTE='<details class="card model"><summary>How the predictions are cal
   '<li><b>Uncertainty</b>: a player with no live rating, no rating change, or no rating at all is treated as a wildcard. That pulls the rating difference toward zero, so the prediction flattens instead of pretending to be sure. An unrated player is estimated at 1000 and shown as <b>Unrated</b>, never as a rating of zero.</li>'+
   '<li><b>Team odds</b>: the seven board results are combined into every possible final score, which gives the chance of each scoreline. Win, draw and loss percentages are the sum of the scorelines either side of level, so they always add up to 100% and agree with the individual boards. Nothing is added on top of the boards.</li>'+
   '<li><b>Expected score</b>, <b>most likely score</b> and <b>win probability</b> are three different things and are always shown separately. The most likely score is the single most probable scoreline, with its own probability; an expected score like 3.4 is never shown as a final result.</li>'+
-  '<li><b>Colours</b>: the team with the higher T-4 total — the same T-4 used in the standings — has White on board 1, and colours alternate every board (White on 1, 3, 5, 7). If T-4 is level the higher seed takes White, and if two teams cannot be separated at all, display name decides. Substitutes take the colour of the board they fill. Results read 1–0 for a White win and 0–1 for a Black win.</li>'+
+  '<li><b>Colours</b>: the team with the higher T-4 total — the same T-4 used in the standings, taken from each team&rsquo;s four highest scorers regardless of status — has White on board 1, and colours alternate every board (White on 1, 3, 5, 7). If T-4 is level the higher seed takes White, and if two teams cannot be separated at all, display name decides. Substitutes take the colour of the board they fill. Results read 1–0 for a White win and 0–1 for a Black win.</li>'+
   '<li><b>Forfeits</b>: a board with only one player awards that player a full point. A board empty on both sides awards nothing, so the match is short of seven points.</li>'+
   '<li><b>Playoffs</b>: a knockout cannot end level, so the chance to advance is the win probability plus half the draw probability — a drawn match counts as even for the tiebreak. Predictions never advance a team; only a confirmed pick does.</li>'+
   '<li>Everything here is an <b>estimate</b>. A confirmed result always replaces it.</li></ul></div></details>';
@@ -2324,7 +2409,7 @@ function renderPairings(){
   }
   var summary=replay?'<div class="card"><h3><span>Round '+replay+' replay</span><span class="s">'+matched+' of '+table+' boards match</span></h3></div>':'';
   var bye=res.bye?'<div class="card"><h3>Bye</h3><p class="note" style="margin:0">'+pLink(res.bye.p)+' <span class="s">'+esc(teamName(res.bye.t))+' &middot; '+f1(res.bye.pts)+' pts</span></p>'+availBtn(res.bye)+'</div>':'';
-  var warn=res.unresolved?'<p class="note">'+res.unresolved+' board(s) still pair teammates or repeat an opponent.</p>':'';
+  var warn=res.unresolved?'<p class="note">'+res.unresolved+' board(s) pair teammates: the lowest score group has more players from one school than there are opponents left for them.</p>':'';
   $("pairOut").innerHTML=MODEL_NOTE+'<div class="stack">'+pf+summary+cards+bye+(replay?'':availRows())+warn+'</div>'+colourEditor();
   var dcol=$("pairOut").querySelector("details.cols");
   if(dcol){
@@ -2562,7 +2647,7 @@ function showConflict(msg){
 }
 function render(){
   refreshTop();
-  renderManage();renderPlayers();renderStandings();renderMatchups();renderPairings();if(teamRef)renderTeam();
+  renderManage();renderPlayers();renderHistory();renderStandings();renderMatchups();renderPairings();if(teamRef)renderTeam();
 $("lockBtn").innerHTML=ICON[unlocked?"unlock":"lock"]+'<span class="lbl">'+(unlocked?"Sign out":"Sign in")+'</span>';$("lockBtn").setAttribute("aria-label",unlocked?"Sign out":"Sign in");$("lockBtn").classList.toggle("primary",!unlocked);
 var wl=$("welcome");if(wl)wl.textContent=unlocked&&adminName?"Welcome, "+adminName:"";
   $("roundBtn").textContent=round>0?"Round "+round+" completed":"No rounds completed";
@@ -2714,7 +2799,7 @@ async function submitForm(another){
     if(taken){$("fErr").textContent="That US Chess ID is already linked to another player.";return}
     p.uscfId=id;
   }
-  if(t&&t.p.some(function(q){return normalizePlayerName(q.n)===normalizePlayerName(n)})){$("fErr").textContent="That player is already on "+(t.display||t.official||t.n)+".";return}
+  if(t&&t.p.some(function(q){return playerNameKey(q.n)===playerNameKey(n)})){$("fErr").textContent="That player is already on "+(t.display||t.official||t.n)+".";return}
   if(g)p.grade=g;
   $("fOk").disabled=true;$("fAnother").disabled=true;$("fErr").textContent="";
   if(!checkChesserPlayers.length){try{await loadCheckChesser()}catch(e){}}

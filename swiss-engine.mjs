@@ -185,7 +185,10 @@ export function lexicographicMatch(list) {
  * WHOLE bracket, used only when the strict S1-vs-S2 split has zero valid solutions.
  * Rule 4 still holds; unmatched players float, lowest seeds first.
  */
-export function maxFullBracket(list) {
+export function maxFullBracket(list, opts) {
+  /* allowSameTeam is the documented last resort: a school cluster can leave more players than
+     there are opponents for them. A rematch is never allowed, whatever the option says. */
+  const bad = opts && opts.allowSameTeam ? met : blocked;
   const n = list.length;
   const used = new Array(n).fill(false);
   const cur = [];
@@ -201,7 +204,7 @@ export function maxFullBracket(list) {
 
     const cands = [];
     for (let j = i + 1; j < n; j++) {
-      if (used[j] || blocked(list[i], list[j])) continue;
+      if (used[j] || bad(list[i], list[j])) continue;
       cands.push({ j, tier: colourTier(list[i], list[j]) });
     }
     cands.sort((x, y) => (y.tier - x.tier) || (x.j - y.j));
@@ -236,7 +239,7 @@ export function s1s2Feasible(list) {
  *   odd  -> one downfloater whose removal leaves a valid even bracket, fewest transpositions
  *   neither -> school-cluster fallback to a full-bracket maximum matching
  */
-export function planGroup(list) {
+export function planGroup(list, opts) {
   if (!list.length) return { pairs: [], floaters: [], fallback: false };
   if (list.length % 2 === 0) {
     const m = lexicographicMatch(list);
@@ -252,8 +255,15 @@ export function planGroup(list) {
     }
     if (best) return { pairs: best.m.pairs, floaters: [list[best.k]], fallback: false };
   }
-  const full = maxFullBracket(list);
-  return { pairs: full.pairs, floaters: full.floaters, fallback: true };
+  let full = maxFullBracket(list);
+  /* Only the lowest bracket of the round passes allowSameTeam: anywhere else a player who
+     cannot be paired floats down to the bracket below, which is what the cascade wants. */
+  let relaxed = false;
+  if (full.floaters.length && opts && opts.allowSameTeam) {
+    const alt = maxFullBracket(list, { allowSameTeam: true });
+    if (alt.pairs.length > full.pairs.length) { full = alt; relaxed = true; }
+  }
+  return { pairs: full.pairs, floaters: full.floaters, fallback: true, relaxed };
 }
 
 /**
@@ -261,7 +271,7 @@ export function planGroup(list) {
  * each take the highest-rated compatible host still free here (descending rating order);
  * whatever is left is paired inside the bracket and only the true remainder floats on.
  */
-export function planBracket(base, floatIn = []) {
+export function planBracket(base, floatIn = [], opts) {
   const list = base.slice().sort(bySeed);
   const taken = new Set();
   const hosts = [];
@@ -272,9 +282,9 @@ export function planBracket(base, floatIn = []) {
     else unpairable.push(f);
   }
   const rest = list.filter(p => !taken.has(p.key));
-  const plan = planGroup(rest);
+  const plan = planGroup(rest, opts);
   return {
-    hosts, rest, pairs: plan.pairs, fallback: plan.fallback,
+    hosts, rest, pairs: plan.pairs, fallback: plan.fallback, relaxed: plan.relaxed,
     floatOut: unpairable.concat(plan.floaters).sort(bySeed)
   };
 }
@@ -365,14 +375,16 @@ export function runPreflight(ctx = {}) {
   /* R4 — hard constraints */
   const rem = pairs.filter(([a, b]) => met(a, b));
   const tm = pairs.filter(([a, b]) => sameTeam(a, b));
-  P(4, "zero rematches, zero same-team", rem.length === 0 && tm.length === 0,
+  /* A rematch is a draw error; a teammate board is only ever emitted by the last-resort tier,
+     so it is reported but does not by itself stop the boards from being shown. */
+  P(4, "no rematches; teammates only as a last resort", rem.length === 0,
     `rematches ${rem.length}, same-team ${tm.length} over ${pairs.length} boards`);
 
   /* R5 — same-bracket priority, no over-floating, no same-half boards */
   const r5 = [];
   let floated = 0, halfViolations = 0, missedPairs = 0, hostErrors = 0, fallbacks = 0, fallbackErrors = 0;
   groups.forEach((g, gi) => {
-    const expected = planBracket(g.base || [], g.floatIn || []);
+    const expected = planBracket(g.base || [], g.floatIn || [], { allowSameTeam: !!g.relaxed });
 
     const gotHosts = new Set((g.hosts || []).map(([f, h]) => f.key + ">" + h.key));
     expected.hosts.forEach(([f, h]) => {
@@ -401,7 +413,7 @@ export function runPreflight(ctx = {}) {
         fallbackErrors++;
         r5.push(`bracket ${g.score.toFixed(1)}: school-cluster fallback used although a valid S1-vs-S2 split exists`);
       }
-      const want = new Set(maxFullBracket(rest).pairs.map(boardKey));
+      const want = new Set(maxFullBracket(rest, { allowSameTeam: !!g.relaxed }).pairs.map(boardKey));
       (g.boards || []).forEach(([a, b]) => {
         if (!want.has(boardKey([a, b]))) {
           fallbackErrors++;
@@ -606,6 +618,23 @@ export function generatePairings(opts = {}) {
     tail = stranded;
   }
   floatIn = tail;
+
+  /* Still stranded at the bottom of the field there is no bracket below to float into, so take
+     the documented last resort: pair teammates rather than leave anyone without a board. This
+     is the only place allowSameTeam is used, so such a board can never be an avoidable error. */
+  if (floatIn.length && groups.length) {
+    const last = groups[groups.length - 1];
+    const plan = planBracket(last.base, last.floatIn, { allowSameTeam: true });
+    groups[groups.length - 1] = {
+      score: last.score, base: last.base, floatIn: last.floatIn,
+      hosts: plan.hosts,
+      boards: plan.pairs,
+      allBoards: plan.hosts.concat(plan.pairs),
+      floatOut: plan.floatOut, fallback: plan.fallback,
+      merged: last.merged, relaxed: !!plan.relaxed
+    };
+    floatIn = plan.floatOut;
+  }
 
   const boards = [];
   groups.forEach(g => g.allBoards.forEach(b => boards.push(b)));
