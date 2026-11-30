@@ -243,7 +243,7 @@ td:last-child,th:last-child{padding-right:24px}
 
 .rank-table{min-width:1060px}
 .standings-table{min-width:680px}
-.pair-table{min-width:660px}
+.pair-table{min-width:480px}
 .team-table{min-width:1000px}
 .rank-table select.stsel,.team-table select.stsel{width:128px}
 .sch-m{display:none}
@@ -320,11 +320,11 @@ select.stsel:disabled{cursor:not-allowed}
 
 /* 8. Cards + manage
    -------------------------------------------------------------------------- */
-.card{background:var(--surface);border:1px solid color-mix(in srgb,var(--line) 85%,transparent);border-radius:var(--r-l);padding:24px;box-shadow:var(--sh);transition:border-color .2s,box-shadow .2s}
-.card>h3{display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:15px;margin-bottom:18px}
+.card{background:var(--surface);border:1px solid color-mix(in srgb,var(--line) 85%,transparent);border-radius:var(--r-l);padding:24px;box-shadow:var(--sh);min-width:0;transition:border-color .2s,box-shadow .2s}
+.card>h3{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;font-size:15px;margin-bottom:18px}
 .cols{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:20px;margin-top:20px}
 .cols .card:hover{border-color:var(--line-2)}
-.stack{display:grid;gap:20px}
+.stack{display:grid;grid-template-columns:minmax(0,1fr);gap:20px}
 .card-actions{display:flex;gap:4px;align-items:center}
 .manage-search{margin-bottom:24px}
 
@@ -488,6 +488,13 @@ select.stsel:disabled{cursor:not-allowed}
 .model .mb{padding:0 24px 20px;color:var(--muted);font-size:14px}
 .model .mb ul{margin:8px 0 0;padding-left:20px}
 .model .mb li{margin:4px 0}
+
+/* pre-flight strip and a quieter pairings table */
+.pf .pf-line{display:flex;flex-wrap:wrap;gap:4px 18px;margin:10px 0 0;font-size:12.5px;color:var(--faint)}
+.pf .pf-line b{color:var(--muted);font-weight:600}
+.pf .pf-fails{margin:8px 0 0;font-size:12.5px;color:var(--muted)}
+.pair-table th,.pair-table td{padding:12px 16px}
+.pair-table td .s{font-size:12px;color:var(--faint)}
 
 
 /* 12. Player + team profiles
@@ -751,7 +758,7 @@ select.stsel:disabled{cursor:not-allowed}
 <section class="hidden" id="pairings">
 <div class="section-heading"><h2 id="swTitle">Predicted pairings</h2><span class="predict-tag">Predicted &middot; not official</span></div>
 <div class="sel" id="prSelWrap" style="display:none"><select aria-label="Pairing round" id="prRound"></select></div>
-<p class="note">Pairings and results for the next round, estimated from each player&rsquo;s own league points: players are grouped by points, then the top half of each group plays the bottom half by the rating printed in the standings report. Live ratings are shown for reference but never move a player or change a table&rsquo;s numbers. Opponents are swapped where needed so teammates do not meet and no two players meet twice. These are predictions and still need to be confirmed by the league. Once the report holds two or more rounds, the round menu replays a completed round and marks each board that matches the league&rsquo;s own pairing.</p>
+<p class="note">Estimated from league points and the published ratings; the first-listed player is White.</p>
 <div id="pairOut"></div>
 </section>
 <section class="hidden" id="matchups">
@@ -857,6 +864,7 @@ select.stsel:disabled{cursor:not-allowed}
 
 
 
+<script type="module" src="swiss-engine.mjs"></script>
 <!-- Start of the javascript -->
 <script>
 (function(){
@@ -1002,7 +1010,6 @@ function parts(p){
 /* Elo expected score for the first player: E = 1 / (1 + 10^(-diff/400)).
    E is expected POINTS (win = 1, draw = 1/2), not the chance of winning. */
 function eloScore(diff){return 1/(1+Math.pow(10,-diff/ELO_SCALE))}
-function expectedScore(a,b){return eloScore(boardGap(a,b))}
 function stats(t){
   var ps=t.p.filter(function(x){return x.s==="In Team"});
   var pts=ps.map(function(x){return num(x.pt)}).sort(function(a,b){return b-a});
@@ -1975,11 +1982,6 @@ function playerCell(entry,team,matchKey,slot,isFav,isWhite){
     (entry.sub?' <span class="mini-tag sub">Sub</span>':'')+'</div>'+
     '<div class="s">'+esc(teamName(team))+'</div>'+substituteSelect(team,matchKey,slot);
 }
-function ratingCell(entry){
-  if(!entry)return '<span class="s">—</span>';
-  var v=ratingOf(entry.p);
-  return v?String(v):'<span class="s">Unrated</span>';
-}
 function wdlCell(r){
   if(r.none)return '<span class="s">—</span>';
   if(r.forfeit)return '<span class="s">Forfeit</span>';
@@ -2070,37 +2072,21 @@ function pairingProbs(a,b){
   d=Math.max(0,Math.min(d,2*e,2*(1-e)));
   return {e:e,w:e-d/2,d:d,l:1-e-d/2};
 }
+/* The published rating only: live ratings never move a board, so printing them here was noise. */
 function pairRatingText(e){
-  var pub=e.r||0,lv=e.lv||0;
-  if(!pub)return lv>0?"Unrated &middot; live "+lv:"Unrated";
-  return lv>0&&lv!==pub?pub+' &middot; live '+lv:String(pub);
+  return e.r?String(e.r):"Unrated";
 }
 /* The report is also the record of every round: who each player met and what came of it. That
    history is kept on the player, so a completed round can be paired again from the results
    before it, and so a new draw never repeats an opponent a player has already faced. */
 var prReplay=0,colOpen=true,colRound=0;
-function pairingPointsBefore(p,before){
-  var pts=0;(p.rr||[]).forEach(function(g){if(g.r<before)pts+=(PDF_RESULT_POINTS[g.res]||0)});
-  return Math.round(pts*10)/10;
-}
 function roundEntry(p,n){
   var hit=null;(p.rr||[]).forEach(function(g){if(g.r===n)hit=g});
   return hit;
 }
-/* Names are only a label: a player can be renamed after the round that recorded the game, so a
-   recorded opponent is matched by US Chess ID first and by a normalised name second. Comparing
-   the raw name strings alone silently let a rematch through whenever one of them was edited. */
+/* Names are only a label: a player can be renamed after the round that recorded the game, so an
+   opponent is matched by US Chess ID first and by a normalised name second. */
 function normName(s){return String(s==null?"":s).toLowerCase().replace(/[^a-z0-9]+/g,"")}
-function samePlayer(p,h){
-  if(!h)return false;
-  if(h.oppId&&p.uscfId)return String(h.oppId)===String(p.uscfId);
-  var a=normName(h.opp),b=normName(p.n);
-  return !!a&&a===b;
-}
-function metBefore(a,b,before){
-  return (a.rr||[]).some(function(g){return g.r<before&&samePlayer(b,g)})||
-    (b.rr||[]).some(function(g){return g.r<before&&samePlayer(a,g)});
-}
 function replayRounds(){
   var last=0;
   teams.forEach(function(t){t.p.forEach(function(p){(p.rr||[]).forEach(function(g){if(g.r>last)last=g.r})})});
@@ -2110,157 +2096,108 @@ function replayRounds(){
    the round history. A player who had White in the round before the one being paired is due
    Black, and the other way round; a colour that was never recorded is left out of the pairing
    instead of being guessed. */
-function colourBefore(p,pairRound){
-  var prev=pairRound?pairRound-1:round;
-  var g=prev>0?roundEntry(p,prev):null;
-  return g&&(g.c==="W"||g.c==="B")?g.c:"";
-}
-function colourNeed(p,pairRound){
-  var c=colourBefore(p,pairRound);
-  return c==="W"?"B":c==="B"?"W":"";
-}
+/* ---------- individual (player-level) Swiss pairings ---------- */
+/* ALL pairing logic lives in swiss-engine.mjs — the same module final-r4.mjs imports — so the
+   website and the CLI run one engine and cannot drift apart. Nothing here pairs players: this
+   block only adapts the league roster to the engine's data shape and maps the result back.
+   Rule set: SWISS_PAIRING_RULES.md v2.0, including the same-bracket priority, the lexicographic
+   S1-vs-S2 order, the school-cluster fallback and the 7-rule pre-flight gate. */
 function playerNamed(n){var hit=null;teams.forEach(function(t){t.p.forEach(function(p){if(!hit&&p.n===n)hit=p})});return hit}
-function playerPool(pairRound){
-  var pool=[];
-  teams.forEach(function(t){
-    t.p.forEach(function(p){
-      if(pairRound){
-        /* Replaying a round uses the players who were actually paired in it: a bye or an
-           unplayed round is not a board, so it cannot be replayed as one. */
-        var g=roundEntry(p,pairRound);
-        if(!g||!g.opp)return;
-      }else if(p.s!=="In Team"||p.availFor===round+1)return;
-      pool.push({p:p,t:t,name:p.n,pts:pairRound?pairingPointsBefore(p,pairRound):num(p.pt),r:pairingRating(p),lv:liveOf(p),need:colourNeed(p,pairRound)});
-    });
-  });
-  pool.sort(function(a,b){return b.pts-a.pts||b.r-a.r||a.name.localeCompare(b.name)});
-  return pool;
+function engineReady(){return typeof window!=="undefined"&&window.SwissEngine?window.SwissEngine:null}
+function playerKey(p){return p.uscfId?"id:"+p.uscfId:"nm:"+normName(p.n)}
+function oppKey(g){
+  if(!g)return null;
+  if(g.oppId)return "id:"+g.oppId;
+  var p=g.opp?playerNamed(g.opp):null;
+  return p?playerKey(p):(g.opp?"nm:"+normName(g.opp):null);
 }
-function mates(x,y){return !!(x&&y&&x.t===y.t)}
-/* A board is blocked when the two players share a team or have already met. Score groups and the
-   rating halves are never broken to avoid that; partners are swapped inside the two halves. */
-function blocked(x,y,pairRound){return mates(x,y)||(!!x&&!!y&&metBefore(x.p,y.p,pairRound))}
-/* Partners are reassigned inside the two halves by a minimum-cost assignment (Hungarian): a
-   board costs one unit for every place it moves from its rating-order partner, and a blocked
-   board costs more than any displacement. So the group is rearranged as little as possible, and
-   an augmenting-path cascade can never take a partner away from a board that was already fine
-   (which is how a clean board 1 used to get a 700-rated opponent, or lose its correct pairing). */
-function repairPairs(pairs,pairRound){
-  var n=pairs.length,i,j;
-  if(n<2)return pairs;
-  var BIG=1000000,cost=[];
-  for(i=0;i<n;i++){
-    cost.push([]);
-    for(j=0;j<n;j++)cost[i].push(blocked(pairs[i][0],pairs[j][1],pairRound)?BIG:Math.abs(j-i));
-  }
-  var u=[],v=[],p=[],way=[],INF=1e9;
-  for(i=0;i<=n;i++){u.push(0);v.push(0);p.push(0);way.push(0)}
-  for(i=1;i<=n;i++){
-    p[0]=i;
-    var j0=0,minv=[],used=[];
-    for(j=0;j<=n;j++){minv.push(INF);used.push(false)}
-    do{
-      used[j0]=true;
-      var i0=p[j0],delta=INF,j1=0;
-      for(j=1;j<=n;j++)if(!used[j]){
-        var cur=cost[i0-1][j-1]-u[i0]-v[j];
-        if(cur<minv[j]){minv[j]=cur;way[j]=j0}
-        if(minv[j]<delta){delta=minv[j];j1=j}
-      }
-      for(j=0;j<=n;j++){if(used[j]){u[p[j]]+=delta;v[j]-=delta}else minv[j]-=delta}
-      j0=j1;
-    }while(p[j0]!==0);
-    do{var j2=way[j0];p[j0]=p[j2];j0=j2}while(j0);
-  }
+/* The roster the engine sees. Round results are handed over raw; the engine keeps only the
+   rounds before targetRound, so a later round can never leak into a prediction. */
+function engineRoster(){
+  var list=[];
+  teams.forEach(function(t){t.p.forEach(function(p){
+    var rounds=[];
+    (p.rr||[]).forEach(function(g){
+      if(!g||g.r==null)return;
+      rounds.push({r:+g.r,res:String(g.res||"U").toUpperCase(),opp:g.opp?oppKey(g):null,c:(g.c==="W"||g.c==="B")?g.c:null});
+    });
+    list.push({key:playerKey(p),name:p.n,rating:pairingRating(p),team:t.n,rounds:rounds,ref:{p:p,t:t}});
+  })});
+  /* Name order is the stable tie-break inside a rating tie, matching the old draw. */
+  list.sort(function(a,b){return a.name.localeCompare(b.name)});
+  return list;
+}
+/* Withdrawals for the round being paired: not "In Team", or marked not playing this round. */
+function engineWithdrawn(){
   var out=[];
-  for(j=1;j<=n;j++)out[p[j]-1]=[pairs[p[j]-1][0],pairs[j-1][1]];
+  teams.forEach(function(t){t.p.forEach(function(p){
+    if(p.s!=="In Team"||p.availFor===round+1)out.push(playerKey(p));
+  })});
   return out;
+}
+/* Players with real history who sat out the round just played: someone toggled back in after a
+   withdrawal. "Active" alone means "played the previous round", so without this they would be
+   silently dropped instead of rejoining the pool. Applies to the next round only — a replay must
+   reproduce the draw that was actually made, so it uses the participants alone. */
+function engineReturning(targetRound){
+  var out=[];
+  teams.forEach(function(t){t.p.forEach(function(p){
+    if(p.s!=="In Team"||p.availFor===round+1)return;
+    var playedLast=false,playedAny=false;
+    (p.rr||[]).forEach(function(g){
+      if(!g||g.r==null)return;
+      if(String(g.res||"U").toUpperCase()==="U")return;
+      if(+g.r<targetRound)playedAny=true;
+      if(+g.r===targetRound-1)playedLast=true;
+    });
+    if(playedAny&&!playedLast)out.push(playerKey(p));
+  })});
+  return out;
+}
+function pairEntry(n){
+  var ref=n.source&&n.source.ref?n.source.ref:{},p=ref.p,t=ref.t;
+  var last=n.colours&&n.colours.length?n.colours[n.colours.length-1]:null;
+  var due=last==="W"?"B":last==="B"?"W":"";
+  return {p:p,t:t,name:n.name,pts:n.score,r:n.rating,lv:p?liveOf(p):0,need:due,key:n.key};
 }
 /* pairRound: 0 pairs the next round from current points; any other number replays that round
-   from the points each player had before it. */
-function scoreOrder(a,b){return b.pts-a.pts||b.r-a.r||a.name.localeCompare(b.name)}
-function sameNeed(x,y){return !!x.need&&!!y.need&&x.need===y.need}
-/* SwissSys pairs down the two halves and skips a candidate who is due the same colour, so the
-   draw alternates. Colour-compatible boards are matched first (an augmenting path keeps every
-   board as close as it can to its rating-order place), then any board that could not be colour
-   matched is filled from what is left, so a group is still paired when the colours make a strict
-   alternation impossible. With no colours recorded this is exactly the rating-order pairing. */
-function colourPairs(top,bottom,pairRound){
-  var n=top.length,i,j;
-  if(!n)return[];
-  var plain=[];
-  for(i=0;i<n;i++)plain.push([top[i],bottom[i]]);
-  var anyColour=false;
-  for(i=0;i<n;i++)if(top[i].need||bottom[i].need){anyColour=true;break}
-  if(!anyColour)return repairPairs(plain,pairRound);
-  var taken={},pick={};
-  /* One pass down the half, as SwissSys does: each player takes the strongest free opponent who
-     is due the other colour and has not met him. Nobody is re-paired once he is placed, which is
-     what keeps board 1 on the opponent the rating order and the colours both point at. */
-  for(i=0;i<n;i++){
-    for(j=0;j<n;j++){
-      if(taken[j]||blocked(top[i],bottom[j],pairRound)||sameNeed(top[i],bottom[j]))continue;
-      taken[j]=1;pick[i]=j;break;
-    }
-  }
-  /* Whoever is left over takes the strongest free opponent, colour conflict or not. */
-  for(i=0;i<n;i++){
-    if(pick[i]!==undefined)continue;
-    for(j=0;j<n;j++)if(!taken[j]&&!blocked(top[i],bottom[j],pairRound)){taken[j]=1;pick[i]=j;break}
-  }
-  var out=[];
-  for(i=0;i<n;i++)out.push([top[i],pick[i]===undefined?bottom[i]:bottom[pick[i]]]);
-  return out;
-}
-function halfPairs(list,pairRound){
-  var half=Math.floor(list.length/2);
-  return colourPairs(list.slice(0,half),list.slice(half),pairRound);
-}
-function groupHasRepeat(g,pairRound){
-  return halfPairs(g.players,pairRound).some(function(x){return blocked(x[0],x[1],pairRound)});
-}
+   from the points each player had before it. Both go through the identical engine path. */
 function playerPairs(pairRound){
-  var avoidUntil=pairRound||round+1;
-  var pool=playerPool(pairRound),groups=[],carry=null;
-  pool.forEach(function(e){
-    var g=groups[groups.length-1];
-    if(g&&Math.abs(g.pts-e.pts)<1e-9){g.list.push(e);return}
-    groups.push({pts:e.pts,list:[e]});
+  var E=engineReady();
+  var targetRound=pairRound||round+1;
+  if(!E)return {groups:[],bye:null,pool:0,unresolved:0,preflight:null,missing:true};
+  var res=E.generatePairings({players:engineRoster(),targetRound:targetRound,withdrawn:engineWithdrawn(),returning:pairRound?[]:engineReturning(targetRound)});
+  var groups=res.groups.filter(function(g){return g.allBoards.length}).map(function(g){
+    return {pts:g.score,label:null,list:g.allBoards.map(function(b){return [pairEntry(b[0]),pairEntry(b[1])]})};
   });
-  groups.forEach(function(g){
-    var list=g.list.slice();
-    if(carry){list.unshift(carry);carry=null}
-    if(list.length%2)carry=list.pop();
-    g.players=list;
-  });
-  /* A small score group whose players have all met each other cannot be separated by swapping
-     partners inside its own halves: every available swap hands one of them an opponent from the
-     middle of another group. Such a group is merged with the group below it, exactly as a real
-     draw floats a blocked group down, and the merged list is paired by rating. This replaces an
-     old pass that swapped partners anywhere in the field and could put a 700-rated player on
-     the top board to avoid a repeat. */
-  for(var pass=0;pass<=groups.length;pass++){
-    var bad=-1;
-    groups.forEach(function(g,ix){if(bad<0&&g.players.length>1&&groupHasRepeat(g,avoidUntil))bad=ix});
-    if(bad<0)break;
-    var other=bad+1<groups.length?bad+1:(bad>0?bad-1:-1);
-    if(other<0)break;
-    var lo=Math.min(bad,other),hi=Math.max(bad,other);
-    groups[lo].players=groups[lo].players.concat(groups[hi].players).sort(scoreOrder);
-    groups[lo].label=f1(groups[lo].pts)+" & "+f1(groups[hi].pts)+"-point group";
-    groups.splice(hi,1);
-  }
   var unresolved=0;
-  groups.forEach(function(g){
-    g.list=halfPairs(g.players,avoidUntil);
-    g.list.forEach(function(x){if(blocked(x[0],x[1],avoidUntil))unresolved++});
-  });
-  return {groups:groups,bye:carry,pool:pool.length,unresolved:unresolved};
+  res.boards.forEach(function(b){if(E.blocked(b[0],b[1]))unresolved++});
+  return {groups:groups,bye:res.bye?pairEntry(res.bye):null,pool:res.poolSize,unresolved:unresolved,preflight:res.preflight,result:res};
 }
+/* Pre-flight gate (Rule 8). Rules 1-6 are blocking: a failure stops the boards rendering. */
+function pfPanel(res){
+  var pf=res.preflight;
+  if(!pf)return '<div class="card pf"><h3><span>Pre-Flight</span><span class="mini-tag predicted">engine loading</span></h3><p class="pf-line">Reload the page if this stays.</p></div>';
+  var tag=pf.blocked
+    ?'<span class="mini-tag forfeit">'+pf.passCount+'/7 &middot; blocked</span>'
+    :(pf.ok?'<span class="mini-tag confirmed">7/7 rules verified</span>':'<span class="mini-tag predicted">'+pf.passCount+'/7</span>');
+  var bye=res.bye?esc(res.bye.name):'none';
+  var detail=res.result
+    ?'<p class="pf-line"><span>Bye <b>'+bye+'</b></span><span><b>'+res.pool+'</b> players</span><span><b>'+res.result.boards.length+'</b> boards</span><span>Rounds <b>'+(res.result.roundsRead.length?('1&ndash;'+res.result.roundsRead.length):'none')+'</b></span></p>'
+    :'';
+  var fails=pf.blocked
+    ?'<p class="pf-fails">'+pf.fails.map(function(f){return esc(f)}).join(' &middot; ')+'</p>'
+    :'';
+  return '<div class="card pf"><h3><span>Pre-Flight</span>'+tag+'</h3>'+detail+fails+'</div>';
+}
+window.addEventListener("swiss-engine-ready",function(){try{if($("pairOut"))renderPairings()}catch(e){}});
+
 /* Attendance for the next round. A player marked as not playing stays in the league with
    their points and rating and is simply left out of the pairing pool, so every table, the
    bye and the pool count all follow the same list. The mark is saved with the league data. */
 function availBtn(e){
+  /* Only administrators can change attendance, so viewers are spared two dead buttons per board. */
+  if(!unlocked)return"";
   var ix=profIdx(e.p);
   if(!ix)return"";
   return '<button class="sm avail-btn" type="button" data-avail="'+escAttr(ix)+'"'+(unlocked?'':' disabled')+' title="'+(unlocked?"Mark "+escAttr(e.p.n)+" as not playing Round "+(round+1):"Unlock administrator editing to change who is playing this round")+'">Not playing</button>';
@@ -2313,7 +2250,7 @@ function colourEditor(){
       '<button class="sm'+(c==="B"?" on":"")+'" type="button" data-col="'+escAttr(ix)+'" data-c="B"'+off+'>Black</button></span></div>';
   }).join("");
   return '<details class="card model cols"><summary>Colours &middot; Round '+k+' &middot; '+done+' of '+list.length+' recorded</summary>'+
-    '<div class="mb"><p class="note" style="margin:0 0 10px">Who had White in Round '+k+'. The next draw alternates colours, so a player recorded White here is due Black next round and an opponent who is due the same colour is skipped. Recording one player on a board fills in the other. Leave a round blank and the pairings fall back to rating order alone.</p>'+
+    '<div class="mb"><p class="note" style="margin:0 0 10px">White in Round '+k+'. Recording one player fills in the other.</p>'+
     '<label class="fld" style="margin:0 0 12px;display:block;max-width:220px"><span>Round to record</span><select id="colRoundSel">'+opts+'</select></label>'+
     '<div class="avail-list">'+rows+'</div></div></details>';
 }
@@ -2349,15 +2286,18 @@ function renderPairings(){
     }else swWrap.style.display="none";
   }
   $("swTitle").textContent=replay?"Round "+replay+" replay · from the results before it":"Predicted pairings · Round "+(round+1);
-  var official={},officialUnpaired=[];
+  var official={};
   if(replay){
     teams.forEach(function(t){t.p.forEach(function(p){
-      var g=roundEntry(p,replay);if(!g)return;
-      if(!g.opp){officialUnpaired.push(p);return}
+      var g=roundEntry(p,replay);if(!g||!g.opp)return;
       official[[p.n,g.opp].sort().join("|")]=1;
     })});
   }
-  var matched=0,res=playerPairs(replay),table=0,cards="";
+  var matched=0,res=playerPairs(replay),table=0,cards="",pf=pfPanel(res);
+  if(res.preflight&&res.preflight.blocked){
+    $("pairOut").innerHTML=MODEL_NOTE+'<div class="stack">'+pf+'</div>';
+    return;
+  }
   res.groups.forEach(function(g,gi){
     if(!g.list.length)return;
     var rows=g.list.map(function(pr){
@@ -2371,25 +2311,21 @@ function renderPairings(){
         }
       }
       return '<tr><td><span class="badge">'+table+'</span></td>'+
-        '<td class="'+(aWins?'fav':'')+'"><div>'+pLink(a.p)+(topSet.has(a.p)?topBadge():'')+'</div><div class="s">'+esc(teamName(a.t))+' &middot; '+f1(a.pts)+' pts &middot; '+pairRatingText(a)+'</div>'+(replay?'':availBtn(a))+'</td>'+
+        '<td class="'+(aWins?'fav':'')+'"><div>'+pLink(a.p)+'</div><div class="s">'+esc(teamName(a.t))+' &middot; '+f1(a.pts)+' pts &middot; '+pairRatingText(a)+'</div>'+(replay?'':availBtn(a))+'</td>'+
         '<td><div class="bcell"><span class="res '+resT.c+'">'+resT.t+'</span>'+
-'<div class="mini-bar" role="img" aria-label="White wins '+t3[0]+'%, draw '+t3[1]+'%, Black wins '+t3[2]+'%"><i class="mw" style="width:'+t3[0]+'%"></i><i class="md" style="width:'+t3[1]+'%"></i><i class="ml" style="width:'+t3[2]+'%"></i></div>'+
-'<span class="wdl">W <b>'+t3[0]+'</b> · D <b>'+t3[1]+'</b> · L <b>'+t3[2]+'</b></span>'+cmp+'</div></td>'+
-        '<td class="'+(bWins?'fav':'')+'"><div>'+pLink(b.p)+(topSet.has(b.p)?topBadge():'')+'</div><div class="s">'+esc(teamName(b.t))+' &middot; '+f1(b.pts)+' pts &middot; '+pairRatingText(b)+'</div>'+(replay?'':availBtn(b))+'</td></tr>';
+'<div class="mini-bar" role="img" title="W '+t3[0]+'% · D '+t3[1]+'% · L '+t3[2]+'%" aria-label="White wins '+t3[0]+'%, draw '+t3[1]+'%, Black wins '+t3[2]+'%"><i class="mw" style="width:'+t3[0]+'%"></i><i class="md" style="width:'+t3[1]+'%"></i><i class="ml" style="width:'+t3[2]+'%"></i></div>'+cmp+'</div></td>'+
+        '<td class="'+(bWins?'fav':'')+'"><div>'+pLink(b.p)+'</div><div class="s">'+esc(teamName(b.t))+' &middot; '+f1(b.pts)+' pts &middot; '+pairRatingText(b)+'</div>'+(replay?'':availBtn(b))+'</td></tr>';
     }).join("");
-    cards+='<div class="card q" style="--i:'+gi+'"><h3>'+(g.label||f1(g.pts)+'-point group')+'</h3><div class="scroll flat"><table class="pair-table"><thead><tr><th>Table</th><th>Player</th><th>Predicted result</th><th>Player</th></tr></thead><tbody>'+rows+'</tbody></table></div></div>';
+    cards+='<div class="card q" style="--i:'+gi+'"><h3>'+(g.label||f1(g.pts)+'-point group')+'</h3><div class="scroll flat"><table class="pair-table"><thead><tr><th>Table</th><th>White</th><th>Predicted</th><th>Black</th></tr></thead><tbody>'+rows+'</tbody></table></div></div>';
   });
   if(!table){
-    $("pairOut").innerHTML='<div class="empty">At least two players with status &ldquo;In Team&rdquo; are needed for pairings.</div><div class="stack">'+availRows()+'</div>';
+    $("pairOut").innerHTML='<div class="stack">'+pf+'<div class="empty">At least two players with status &ldquo;In Team&rdquo; are needed for pairings.</div>'+availRows()+'</div>';
     return;
   }
-  var summary=replay?'<div class="card"><h3><span>Round '+replay+' replay</span><span class="s">'+matched+' of '+table+' boards match</span></h3><p class="note" style="margin:0">Every player is paired again from the points they had before Round '+replay+', with the same rule used for the next round. <b>'+matched+'</b> of the <b>'+table+'</b> boards are the pairing the league actually played'+(officialUnpaired.length?'; the report shows '+officialUnpaired.length+' player'+(officialUnpaired.length===1?'':'s')+' unpaired that round':'')+'.</p></div>':'';
-  var replayNote=replay?'<p class="note">'+(replay>1?'The league&rsquo;s draw is made by SwissSys, which alternates colours: a player who had White in Round '+(replay-1)+' is due Black here, and a candidate who is also due Black is skipped. Record the colours below and the replay follows that rule; where a colour is missing the rating order alone decides, so a board can still differ inside an unrated tie.':'Round 1 has no results before it, so it is paired from the published ratings alone: the top half of the field plays the bottom half. The league forms the same two halves, but the order it walks them in is its own entry order, which the report does not print, so the boards can differ even when the halves are right.')+'</p>':'';
-  var absent=replay?[]:absentEntries();
-  var bye=res.bye?'<div class="card"><h3>Bye</h3><p class="note" style="margin:0">'+pLink(res.bye.p)+' <span class="s">'+esc(teamName(res.bye.t))+' &middot; '+f1(res.bye.pts)+' pts</span> has no opponent because the player pool is odd.</p>'+availBtn(res.bye)+'</div>':'';
-  var warn=res.unresolved?'<p class="note">'+res.unresolved+' board(s) still pair teammates or players who have already met: the whole field is one score group and no arrangement avoids it. Mark a player &ldquo;Not playing&rdquo; or check the round history.</p>':'';
-  $("pairOut").innerHTML=MODEL_NOTE+'<div class="stack">'+summary+cards+bye+(replay?'':availRows())+'</div>'+warn+
-    '<p class="note">These pairings and their results are <b>predictions</b>, not an official draw. They are built from each player&rsquo;s own league points ('+res.pool+' players in the pool'+(absent.length?", "+absent.length+" marked not playing":'')+'): players are grouped by points, then the top half of each group plays the bottom half by the rating printed in the standings report, and each table&rsquo;s predicted result is computed from those published ratings only, so live ratings cannot move a pairing or change its numbers. Where colours are recorded they decide the opponent: a player due Black is never paired with another player who is due Black. Opponents are swapped where needed so teammates do not meet and nobody plays the same opponent twice. The first-listed player on a table is read as White, so 1&ndash;0 and 0&ndash;1 are stated from their side; team colours are set separately by the T-4 rule. Mark a player &ldquo;Not playing&rdquo; to leave them out of this round&rsquo;s pairings, and &ldquo;Playing&rdquo; to add them back; the mark is saved with the league data for Round '+(round+1)+' only and clears by itself once the round is completed.</p>'+replayNote+colourEditor();
+  var summary=replay?'<div class="card"><h3><span>Round '+replay+' replay</span><span class="s">'+matched+' of '+table+' boards match</span></h3></div>':'';
+  var bye=res.bye?'<div class="card"><h3>Bye</h3><p class="note" style="margin:0">'+pLink(res.bye.p)+' <span class="s">'+esc(teamName(res.bye.t))+' &middot; '+f1(res.bye.pts)+' pts</span></p>'+availBtn(res.bye)+'</div>':'';
+  var warn=res.unresolved?'<p class="note">'+res.unresolved+' board(s) still pair teammates or repeat an opponent.</p>':'';
+  $("pairOut").innerHTML=MODEL_NOTE+'<div class="stack">'+pf+summary+cards+bye+(replay?'':availRows())+warn+'</div>'+colourEditor();
   var dcol=$("pairOut").querySelector("details.cols");
   if(dcol){
     dcol.open=colOpen;dcol.addEventListener("toggle",function(){colOpen=dcol.open});
